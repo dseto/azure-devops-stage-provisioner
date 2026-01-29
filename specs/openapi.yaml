@@ -1,0 +1,568 @@
+openapi: 3.1.0
+info:
+  title: Azure DevOps Squad Environment API
+  version: 1.0.0
+  description: 'API para automação de criação de ambientes de squad no Azure DevOps
+    on-premises.
+
+
+    **Funcionalidades:**
+
+    - Criar nova esteira de deploy isolada para uma squad
+
+    - Criar branch automaticamente nos repositórios
+
+    - Adicionar stage ao pipeline de release existente
+
+    - Criar/reutilizar Variable Group com variáveis copiadas do DEV
+
+
+    **Casos de uso:**
+
+    - Squad precisa de ambiente isolado para desenvolvimento
+
+    - Múltiplos times trabalhando em features diferentes
+
+    - Ambientes de teste independentes da esteira principal (DEV→UAT→PROD)
+
+
+
+    Nota: a automação mira Azure DevOps Server 2020 (on-prem). Para chamadas ao Azure
+    DevOps, recomenda-se api-version=6.0 (compatível com Server 2020).
+
+
+    **Atualizações alinhadas ao código (v1.1.0):**
+
+    - Validação estrita do nome do pipeline (regex) e prevenção de duplicidades.
+
+    - Suporte a `pipeline_modes` por pipeline.
+
+    - Seleção do `artifactAlias` via `ReleaseDefinition.artifacts[0].alias` (primeiro
+    artifact).
+
+
+    **Nota de versionamento**: o valor de `info.version` aqui segue o default do runtime
+    (`API_VERSION=1.0.0`). O repositório/changelog marca a release como `1.1.0` (melhorias
+    de validação e retry); se quiser que a API publique 1.1.0, defina `API_VERSION=1.1.0`
+    no ambiente.
+
+    '
+  contact:
+    name: DevOps Team
+    email: devops@mycompany.com
+  license:
+    name: Internal Use Only
+servers:
+- url: http://localhost:8000
+  description: Development
+- url: https://squad-api.mycompany.com
+  description: Production
+tags:
+- name: environments
+  description: Gerenciamento de ambientes de squad
+- name: health
+  description: Health check e status da API
+paths:
+  /environments:
+    post:
+      tags:
+      - environments
+      summary: Criar novo ambiente para squad
+      description: 'Cria automaticamente um novo ambiente isolado para uma squad,
+        incluindo:
+
+        - Branch nos repositórios especificados (se não existir)
+
+        - Novo stage nos pipelines de release
+
+        - Variable Group copiada do ambiente DEV
+
+
+        **Comportamento:**
+
+        - Branch é criada a partir de `main` (ou `master` se `main` não existir)
+
+        - Stage é clonado do stage DEV (mesmas tasks)
+
+        - Variable Group é criada uma vez por squad (reutilizada entre pipelines)
+
+        - Operação é executada para múltiplos pipelines em batch
+
+
+        **Edge Cases:**
+
+        - Se branch já existe: reutiliza (não sobrescreve)
+
+        - Se stage já existe: retorna erro para esse pipeline
+
+        - Se pipeline não existe: continua com outros (partial success)
+
+        - Se Variable Group já existe: reutiliza
+
+        '
+      operationId: createEnvironment
+      security:
+      - BasicAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEnvironmentRequest'
+            examples:
+              single_pipeline:
+                summary: Criar ambiente para um único pipeline
+                value:
+                  environment_name: SquadAuto
+                  branch_name: squad-auto
+                  pipelines:
+                  - FINANCEIRO.PAGAMENTOS.API.APP-5855
+              multiple_pipelines:
+                summary: Criar ambiente para múltiplos pipelines
+                value:
+                  environment_name: Squad1
+                  branch_name: feature/squad1-development
+                  pipelines:
+                  - FINANCEIRO.PAGAMENTOS.API.APP-5855
+                  - FINANCEIRO.PAGAMENTOS.Frontend.APP-6012
+                  - RH.FOLHA.API.APP-4523
+              special_environment:
+                summary: Ambiente para teste de cliente
+                value:
+                  environment_name: Homolog-Cliente-XYZ
+                  branch_name: homolog/cliente-xyz
+                  pipelines:
+                  - VENDAS.PORTAL.Frontend.APP-8901
+      responses:
+        '200':
+          description: Execution result (success/partial_success/failed). Always returned
+            for well-formed requests, even if some pipelines fail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentResponse'
+        '400':
+          description: Request inválido
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                validation_error:
+                  summary: Erro de validação
+                  value:
+                    error: Validation failed
+                    error_code: VALIDATION_ERROR
+                    details:
+                    - field: environment_name
+                      message: Environment name can only contain letters, numbers,
+                        hyphens and underscores
+                    - field: pipelines
+                      message: At least one pipeline must be specified
+        '401':
+          description: PAT (Personal Access Token) inválido ou ausente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: Invalid or missing Personal Access Token
+                error_code: UNAUTHORIZED
+                details: Please provide a valid PAT in the Authorization header
+        '403':
+          description: PAT sem permissões necessárias
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: Insufficient permissions
+                error_code: FORBIDDEN
+                details: 'PAT requires the following permissions: Build (Read & Execute),
+                  Release (Read, Write & Execute), Code (Read, Write & Manage)'
+        '500':
+          description: Erro interno do servidor
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error: Internal server error
+                error_code: INTERNAL_ERROR
+                details: An unexpected error occurred. Please contact support.
+  /health:
+    get:
+      tags:
+      - health
+      summary: Health check
+      description: Verifica se a API está funcionando corretamente
+      operationId: healthCheck
+      responses:
+        '200':
+          description: API está saudável
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+              example:
+                status: healthy
+                version: 1.0.0
+                timestamp: '2026-01-28T15:30:00Z'
+                azure_devops_connection: ok
+components:
+  securitySchemes:
+    BasicAuth:
+      type: http
+      scheme: basic
+      description: 'Azure DevOps Personal Access Token (PAT).
+
+
+        **Como usar:**
+
+        1. Gere um PAT no Azure DevOps com permissões: Build, Release, Code
+
+        2. Encode em base64: `:{PAT}` (note os dois pontos antes do PAT)
+
+        3. Adicione no header: `Authorization: Basic {base64_string}`
+
+
+        **Exemplo:**
+
+        ```
+
+        PAT: abc123def456
+
+        Encode: base64(":abc123def456") = OmFiYzEyM2RlZjQ1Ng==
+
+        Header: Authorization: Basic OmFiYzEyM2RlZjQ1Ng==
+
+        ```
+
+        '
+  schemas:
+    CreateEnvironmentRequest:
+      type: object
+      required:
+      - environment_name
+      - branch_name
+      - pipelines
+      properties:
+        environment_name:
+          type: string
+          pattern: ^[a-zA-Z0-9-_]+$
+          minLength: 1
+          maxLength: 100
+          description: 'Nome do novo ambiente/squad.
+
+            Pode conter apenas letras, números, hífens e underscores.
+
+            '
+          examples:
+          - SquadAuto
+          - Squad1
+          - Homolog-Cliente-XYZ
+          - Feature_Test_123
+        branch_name:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: 'Nome da branch a ser criada (ou reutilizada se já existir).
+
+            Deve seguir regras de nomenclatura do Git.
+
+            '
+          examples:
+          - squad-auto
+          - feature/squad1-development
+          - hotfix/bug-123
+          - homolog/cliente-xyz
+        pipelines:
+          type: array
+          items:
+            type: string
+            pattern: ^[A-Z][A-Za-z0-9_]*\.[A-Z][A-Za-z0-9_]*\.[A-Z][A-Za-z0-9_]*\.APP-\d+$
+            description: Nome do pipeline de Release (Classic) no Azure DevOps.
+            examples:
+            - FINANCEIRO.PAGAMENTOS.API.APP-5855
+          minItems: 1
+          maxItems: 50
+          description: "Lista de nomes de pipelines de release para atualizar.\nCada\
+            \ nome deve corresponder a um pipeline existente no Azure DevOps.\nNome\
+            \ do repositório é igual ao nome do pipeline.\n **Validação:** cada item\
+            \ deve obedecer ao padrão `SYSTEM.MODULE.COMPONENT.APP-<id>`; lista não\
+            \ pode conter duplicados."
+          examples:
+          - - FINANCEIRO.PAGAMENTOS.API.APP-5855
+          - - FINANCEIRO.PAGAMENTOS.API.APP-5855
+            - FINANCEIRO.PAGAMENTOS.Frontend.APP-6012
+        mode:
+          $ref: '#/components/schemas/Mode'
+        pipeline_modes:
+          type: object
+          description: Optional per-pipeline overrides for mode. Keys must match entries
+            in pipelines[] Keys must match entries in `pipelines[]` or request will
+            return 400.
+          additionalProperties:
+            $ref: '#/components/schemas/Mode'
+          example:
+            FINANCEIRO.PAGAMENTOS.API.APP-5855: replace
+    EnvironmentResponse:
+      type: object
+      required:
+      - environment_name
+      - branch_name
+      - status
+      - total_pipelines
+      - successful
+      - failed
+      - results
+      - created_at
+      properties:
+        environment_name:
+          type: string
+          description: Nome do ambiente criado
+          example: SquadAuto
+        branch_name:
+          type: string
+          description: Nome da branch criada/reutilizada
+          example: squad-auto
+        status:
+          type: string
+          enum:
+          - success
+          - partial_success
+          - failed
+          description: 'Status geral da operação:
+
+            - `success`: Todos os pipelines foram atualizados com sucesso
+
+            - `partial_success`: Alguns pipelines falharam
+
+            - `failed`: Todos os pipelines falharam
+
+            '
+          example: success
+        total_pipelines:
+          type: integer
+          minimum: 1
+          description: Número total de pipelines processados
+          example: 3
+        successful:
+          type: integer
+          minimum: 0
+          description: Número de pipelines atualizados com sucesso
+          example: 2
+        failed:
+          type: integer
+          minimum: 0
+          description: Número de pipelines que falharam
+          example: 1
+        variable_group:
+          $ref: '#/components/schemas/VariableGroupInfo'
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineResult'
+          description: Resultado detalhado para cada pipeline
+        created_at:
+          type: string
+          format: date-time
+          description: Timestamp de quando a operação foi concluída
+          example: '2026-01-28T15:30:00Z'
+    VariableGroupInfo:
+      type: object
+      required:
+      - name
+      - created
+      properties:
+        name:
+          type: string
+          description: Nome da Variable Group criada/reutilizada
+          example: VG-FINANCEIRO-PAGAMENTOS.SQUADAUTO
+        created:
+          type: boolean
+          description: '- `true`: Variable Group foi criada nesta operação
+
+            - `false`: Variable Group já existia e foi reutilizada
+
+            '
+          example: true
+        copied_from:
+          type: string
+          description: Nome da Variable Group origem (DEV) de onde as variáveis foram
+            copiadas
+          example: VG-FINANCEIRO-PAGAMENTOS.DEV
+        missing_secrets:
+          type: array
+          description: List of secret variable keys that must be filled manually (secret
+            values are not returned by Azure DevOps APIs).
+          items:
+            type: string
+          example:
+          - DB_PASSWORD
+          - CLIENT_SECRET
+    PipelineResult:
+      type: object
+      required:
+      - pipeline
+      - repository
+      - status
+      properties:
+        pipeline:
+          type: string
+          description: Nome do pipeline processado
+          example: FINANCEIRO.PAGAMENTOS.API.APP-5855
+        repository:
+          type: string
+          description: Nome do repositório (igual ao pipeline)
+          example: FINANCEIRO.PAGAMENTOS.API.APP-5855
+        status:
+          type: string
+          enum:
+          - success
+          - failed
+          description: Status do processamento deste pipeline específico
+          example: success
+        branch_created:
+          type: boolean
+          description: '- `true`: Branch foi criada nesta operação
+
+            - `false`: Branch já existia
+
+            '
+          example: true
+        branch_already_exists:
+          type: boolean
+          description: Indica se a branch já existia antes da operação
+          example: false
+        branch_name:
+          type: string
+          description: Nome da branch criada/reutilizada
+          example: squad-auto
+        stage_added:
+          type: boolean
+          description: '- `true`: Stage foi adicionado ao pipeline
+
+            - `false`: Stage não foi adicionado (falhou)
+
+            '
+          example: true
+        stage_name:
+          type: string
+          description: Nome do stage adicionado ao pipeline
+          example: SquadAuto
+        error:
+          type: string
+          description: Mensagem de erro (presente apenas se status=failed)
+          example: Pipeline not found in Azure DevOps
+        error_code:
+          type: string
+          enum:
+          - PIPELINE_NOT_FOUND
+          - REPOSITORY_NOT_FOUND
+          - BASE_BRANCH_NOT_FOUND
+          - DEV_STAGE_NOT_FOUND
+          - VARIABLE_GROUP_NOT_FOUND
+          - STAGE_ALREADY_EXISTS
+          - STAGE_CLONE_FAILED
+          - BRANCH_CREATION_FAILED
+          - VARIABLE_GROUP_CREATION_FAILED
+          - RELEASE_UPDATE_FAILED
+          - PERMISSION_DENIED
+          - INTERNAL_ERROR
+          - AZURE_DEVOPS_ERROR
+          description: Código do erro (presente apenas se status=failed)
+          example: DEV_STAGE_NOT_FOUND
+        errors:
+          type: array
+          items:
+            type: string
+          description: Lista de erros adicionais (vazia se sucesso)
+          example: []
+        effective_mode:
+          $ref: '#/components/schemas/Mode'
+        already_existed:
+          $ref: '#/components/schemas/AlreadyExistedFlags'
+        missing_secrets:
+          type: array
+          description: Convenience copy of variable_group.missing_secrets (if any).
+          items:
+            type: string
+    ErrorResponse:
+      type: object
+      required:
+      - error
+      - error_code
+      properties:
+        error:
+          type: string
+          description: Mensagem de erro legível
+          example: Validation failed
+        error_code:
+          type: string
+          description: Código do erro para tratamento programático
+          example: VALIDATION_ERROR
+        details:
+          oneOf:
+          - type: string
+          - type: array
+            items:
+              type: object
+              properties:
+                field:
+                  type: string
+                message:
+                  type: string
+          description: Detalhes adicionais sobre o erro
+    HealthResponse:
+      type: object
+      required:
+      - status
+      - version
+      - timestamp
+      properties:
+        status:
+          type: string
+          enum:
+          - healthy
+          - degraded
+          - unhealthy
+          description: Status geral da API
+          example: healthy
+        version:
+          type: string
+          description: Versão da API
+          example: 1.1.0
+        timestamp:
+          type: string
+          format: date-time
+          description: Timestamp atual do servidor
+          example: '2026-01-28T15:30:00Z'
+        azure_devops_connection:
+          type: string
+          enum:
+          - ok
+          - error
+          description: Status da conexão com Azure DevOps
+          example: ok
+    Mode:
+      type: string
+      description: Idempotency mode for stage provisioning (per pipeline). Defaults
+        to ensure.
+      enum:
+      - ensure
+      - fail_if_exists
+      - replace
+      default: ensure
+    AlreadyExistedFlags:
+      type: object
+      description: Flags indicating whether resources already existed before processing
+        this pipeline.
+      properties:
+        stage:
+          type: boolean
+        branch:
+          type: boolean
+        variable_group:
+          type: boolean
+      additionalProperties: false
